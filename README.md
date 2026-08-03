@@ -9,6 +9,7 @@ folder statically). No build step, no dependencies, no order execution.
 
 | Source | How |
 |---|---|
+| **Live chart (default)** | One button, no key, no upload. `/api/candles` fetches closed candles server-side (Yahoo Finance) for the selected pair/timeframe. Only works on the deployed site or under `vercel dev`. |
 | TradingView | Chart menu → **Export chart data…** → CSV, then load the file. Paid TradingView tiers only (Plus/Premium); the free plan cannot export. |
 | API pull | Twelve Data free tier (free key from twelvedata.com, no card). Key is stored only in your browser's localStorage. |
 | Paste CSV | Paste an OHLC table directly. |
@@ -17,12 +18,26 @@ folder statically). No build step, no dependencies, no order execution.
 
 Pairs: EUR/USD, USD/JPY. Timeframes: 15M / 1H / 4H.
 
-### Why TradingView is file-based, not API-based
+### Why the analysis doesn't read the TradingView chart
 
-TradingView publishes no public price API for retail accounts — an account gets you
-no key to pull OHLC from. What it does give you is CSV export, which this tool reads
-directly. There is also an optional embedded TradingView chart on the TradingView tab
-for visual cross-checking; it loads their third-party script only when you click it.
+The embedded TradingView chart is a cross-origin iframe: a web page cannot extract
+OHLC values from it, and scraping TradingView's internal feed would breach their
+terms. So the chart is there for visual context only, and the verdict is computed
+from independently fetched candles for the same instrument and timeframe. Different
+providers' feeds differ slightly, so the last close may not match TradingView's to
+the final digit.
+
+TradingView also publishes no public price API for retail accounts — an account gets
+you no key. Its CSV export is the supported way to use TradingView's own data here.
+
+The embed loads TradingView's third-party script only when you click "Show
+TradingView chart"; nothing third-party loads otherwise.
+
+### Timeframes and the 4H bar
+
+Yahoo has no native 4H interval, so 4H candles are aggregated from hourly bars into
+UTC-aligned 4-hour buckets. The most recent bar is always dropped before analysis so
+every candle evaluated is a closed one.
 
 ### CSV formats accepted
 

@@ -154,17 +154,32 @@
 
   <div style="margin-top:16px">
     <div class="tabs">
-      <button id="tab-tv" class="active">TradingView</button>
+      <button id="tab-live" class="active">Live chart</button>
+      <button id="tab-tv">TradingView CSV</button>
       <button id="tab-api">API pull</button>
       <button id="tab-paste">Paste CSV</button>
       <button id="tab-file">Upload CSV</button>
       <button id="tab-sample">Sample data</button>
     </div>
 
-    <div id="pane-tv" class="tabpane active">
+    <div id="pane-live" class="tabpane active">
+      <div class="row" style="align-items:center">
+        <button id="btn-live" class="primary" style="font-size:15px; padding:10px 18px">Analyze live market</button>
+        <button id="btn-tv-chart">Show TradingView chart</button>
+        <span class="hint" style="flex:1; min-width:220px">No key, no upload. Fetches closed candles for the pair and timeframe selected above, then runs the same analysis.</span>
+      </div>
+      <div id="tvchart" style="margin-top:12px"></div>
+      <div class="hint" style="margin-top:10px; border-top:1px solid var(--grid); padding-top:8px">
+        The embedded chart is TradingView's, shown for visual context — a web page cannot read prices out of it,
+        so the analysis runs on independently fetched candles for the same instrument. Feeds differ slightly
+        between providers, so the last close may not match TradingView's to the final digit.
+      </div>
+    </div>
+
+    <div id="pane-tv" class="tabpane">
       <div class="hint" style="margin-bottom:10px">
-        TradingView has no public price API for retail accounts, so the analyzer reads TradingView data by
-        <strong>file</strong>, not by key. Its export CSV (ISO or Unix timestamps, any trailing indicator columns) is parsed directly.
+        Only needed if you want TradingView's own data. TradingView has no public price API for retail accounts,
+        so its data comes out by <strong>file</strong>, not by key. For one-click analysis with no export, use the Live chart tab.
       </div>
       <ol style="margin:0 0 10px 18px; color:var(--ink-2); font-size:13px">
         <li>Open your EUR/USD or USD/JPY chart and set the timeframe to 15m, 1H or 4H.</li>
@@ -178,12 +193,7 @@
       </div>
       <div class="hint" style="margin-top:8px">
         Export chart data is a paid TradingView feature (Plus / Premium tiers) — the free plan can't export.
-        On a free account, use the API pull tab instead; the analysis is identical either way.
-      </div>
-      <div style="margin-top:12px; border-top:1px solid var(--grid); padding-top:10px">
-        <button id="btn-tv-chart">Show live TradingView chart</button>
-        <span class="hint">Optional visual cross-check. Loads TradingView's embed script from their servers — nothing loads until you click.</span>
-        <div id="tvchart" style="margin-top:10px"></div>
+        On a free account use the Live chart tab; the analysis is identical either way.
       </div>
     </div>
 
@@ -908,7 +918,7 @@ function runAnalysis(candles, sourceNote) {
 }
 
 /* tabs */
-const tabs = ["tv", "api", "paste", "file", "sample"];
+const tabs = ["live", "tv", "api", "paste", "file", "sample"];
 tabs.forEach(t => {
   document.getElementById("tab-" + t).addEventListener("click", () => {
     tabs.forEach(u => {
@@ -916,6 +926,31 @@ tabs.forEach(t => {
       document.getElementById("pane-" + u).classList.toggle("active", u === t);
     });
   });
+});
+
+/* one-click live pull via this site's own /api/candles function (no key needed) */
+document.getElementById("btn-live").addEventListener("click", async () => {
+  const s = getSettings();
+  const btn = document.getElementById("btn-live");
+  btn.disabled = true;
+  setStatus(`Fetching live ${s.pair} ${s.tf.toUpperCase()} candles…`);
+  try {
+    const resp = await fetch(`/api/candles?pair=${encodeURIComponent(s.pair)}&tf=${encodeURIComponent(s.tf)}`);
+    if (!(resp.headers.get("content-type") || "").includes("application/json")) {
+      throw new Error("the live data endpoint isn't available here");
+    }
+    const json = await resp.json();
+    if (!resp.ok) throw new Error(json.error || `request failed (${resp.status})`);
+    setStatus(`Loaded ${json.count} closed candles from ${json.source}. Latest close ${json.lastClose} at ${json.asOf.replace("T", " ").slice(0, 16)} UTC.`, "ok");
+    runAnalysis(json.candles, `live data · ${json.source}`);
+  } catch (err) {
+    const offline = location.protocol === "file:" || /localhost|127\.0\.0\.1/.test(location.host);
+    setStatus(`Live fetch failed: ${err.message}.` +
+      (offline ? " The live endpoint only runs on the deployed site (or under `vercel dev`) — locally, use the CSV or sample tabs."
+               : " You can still paste or upload CSV data."), "err");
+  } finally {
+    btn.disabled = false;
+  }
 });
 
 /* API fetch (Twelve Data free tier) */
@@ -971,26 +1006,30 @@ document.getElementById("btn-file").addEventListener("click", () => analyzeFile(
 document.getElementById("btn-tv").addEventListener("click", () => analyzeFile("tvfile", "TradingView export"));
 
 /* optional TradingView chart embed — third-party script, loaded only on request */
-document.getElementById("btn-tv-chart").addEventListener("click", () => {
+let tvShown = false;
+function buildTvChart() {
   const host = document.getElementById("tvchart");
   const s = getSettings();
-  const symbol = s.pair === "USD/JPY" ? "FX:USDJPY" : "FX:EURUSD";
-  const interval = { "15m": "15", "1h": "60", "4h": "240" }[s.tf];
   const build = () => {
     host.innerHTML = '<div id="tvchart-inner" style="height:420px"></div>';
     new TradingView.widget({
-      container_id: "tvchart-inner", symbol, interval, theme: "dark", style: "1",
-      locale: "en", timezone: "Etc/UTC", autosize: true, hide_side_toolbar: true, save_image: false,
+      container_id: "tvchart-inner",
+      symbol: s.pair === "USD/JPY" ? "FX:USDJPY" : "FX:EURUSD",
+      interval: { "15m": "15", "1h": "60", "4h": "240" }[s.tf],
+      theme: "dark", style: "1", locale: "en", timezone: "Etc/UTC",
+      autosize: true, hide_side_toolbar: true, save_image: false,
     });
+    tvShown = true;
   };
   if (window.TradingView) { build(); return; }
   host.textContent = "Loading TradingView…";
   const sc = document.createElement("script");
   sc.src = "https://s3.tradingview.com/tv.js";
   sc.onload = build;
-  sc.onerror = () => { host.textContent = "TradingView embed failed to load (offline or blocked). The analyzer itself is unaffected."; };
+  sc.onerror = () => { host.textContent = "TradingView's chart embed could not load (offline or blocked). The analyzer itself is unaffected."; };
   document.head.appendChild(sc);
-});
+}
+document.getElementById("btn-tv-chart").addEventListener("click", buildTvChart);
 
 /* sample data — deterministic synthetic walk, clearly labeled */
 function sampleCandles() {
@@ -1020,6 +1059,7 @@ document.getElementById("btn-sample").addEventListener("click", () => {
 ["pair", "tf", "momo", "orb"].forEach(id => {
   document.getElementById(id).addEventListener("change", () => {
     if (currentCandles) runAnalysis(currentCandles, "settings changed — re-analyzed same data");
+    if (tvShown && (id === "pair" || id === "tf")) buildTvChart();
   });
 });
 window.addEventListener("resize", () => { if (currentCandles && chartState) drawChart(currentCandles, chartState.res, currentSettings); });
