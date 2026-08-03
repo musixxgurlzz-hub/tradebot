@@ -474,12 +474,24 @@ function validateData(candles) {
   if (candles.length >= 3) {
     const gaps = [];
     for (let i = 1; i < candles.length; i++) gaps.push(candles[i].t - candles[i - 1].t);
-    gaps.sort((a, b) => a - b);
-    const typical = gaps[Math.floor(gaps.length / 2)];
-    const big = gaps.filter(g => g > typical * 12).length;
-    if (big > 3) issues.push(`${big} large time gaps detected — data may be incomplete`);
+    const typical = [...gaps].sort((a, b) => a - b)[Math.floor(gaps.length / 2)];
+    let unexpected = 0;
+    for (let i = 1; i < candles.length; i++) {
+      const g = candles[i].t - candles[i - 1].t;
+      if (g > typical * 12 && !isWeekendClose(candles[i - 1].t, candles[i].t)) unexpected++;
+    }
+    if (unexpected > 3) issues.push(`${unexpected} unexpected time gaps detected — data may be incomplete`);
   }
   return issues;
+}
+
+/* The FX market closes Friday evening to Sunday evening, so a gap of up to ~2 days
+   that contains a Saturday is a normal weekend close rather than missing data.
+   Stepping 12h at a time cannot skip over a Saturday. */
+function isWeekendClose(t0, t1) {
+  if (t1 - t0 > 3.5 * 86400000) return false;
+  for (let t = t0; t <= t1; t += 43200000) if (new Date(t).getUTCDay() === 6) return true;
+  return false;
 }
 
 /* ---------------- analysis (stateless: candles + settings in, verdict out) ---------------- */
