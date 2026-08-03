@@ -1,0 +1,1028 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>FX Market Analyzer — analysis only</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --page:        #0d0d0d;
+    --surface:     #1a1a19;
+    --ink:         #ffffff;
+    --ink-2:       #c3c2b7;
+    --muted:       #898781;
+    --grid:        #2c2c2a;
+    --baseline:    #383835;
+    --border:      rgba(255,255,255,0.10);
+    --up:          #0ca30c;   /* status good  */
+    --down:        #d03b3b;   /* status critical */
+    --ema:         #3987e5;   /* series blue  */
+    --median:      #c98500;   /* series yellow (dark step) */
+    --momentum:    #3987e5;
+    --momentum-2:  #d95926;   /* series orange (dark step) */
+    --adx:         #9085e9;   /* series violet (dark step) */
+    --warn:        #fab219;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: var(--page);
+    color: var(--ink);
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    font-size: 14px;
+    line-height: 1.5;
+    padding: 20px;
+    max-width: 1100px;
+    margin: 0 auto;
+  }
+  h1 { font-size: 20px; font-weight: 650; }
+  h1 small { color: var(--muted); font-weight: 400; font-size: 13px; margin-left: 8px; }
+  .disclaimer {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--warn);
+    border-radius: 6px;
+    padding: 8px 12px;
+    color: var(--ink-2);
+    font-size: 13px;
+    margin: 12px 0 16px;
+  }
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 14px 16px;
+    margin-bottom: 14px;
+  }
+  .row { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; }
+  .field { display: flex; flex-direction: column; gap: 4px; }
+  .field > label { color: var(--muted); font-size: 12px; }
+  select, input[type=text], input[type=password], textarea, button {
+    font: inherit;
+    color: var(--ink);
+    background: var(--page);
+    border: 1px solid var(--baseline);
+    border-radius: 6px;
+    padding: 7px 10px;
+  }
+  select:focus, input:focus, textarea:focus { outline: 2px solid var(--ema); outline-offset: 1px; }
+  textarea { width: 100%; min-height: 130px; font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
+  button { cursor: pointer; background: var(--surface); }
+  button.primary { background: var(--ema); border-color: var(--ema); color: #fff; font-weight: 600; }
+  button:disabled { opacity: 0.5; cursor: default; }
+  .tabs { display: flex; gap: 6px; margin-bottom: 12px; }
+  .tabs button { border-radius: 6px 6px 0 0; border-bottom: 2px solid transparent; }
+  .tabs button.active { border-bottom-color: var(--ema); color: var(--ink); }
+  .tabs button:not(.active) { color: var(--muted); }
+  .tabpane { display: none; }
+  .tabpane.active { display: block; }
+  .hint { color: var(--muted); font-size: 12px; margin-top: 6px; }
+  .status { font-size: 13px; margin-top: 8px; color: var(--ink-2); min-height: 1.2em; }
+  .status.err { color: var(--down); }
+  .status.ok { color: var(--up); }
+
+  /* verdict */
+  .verdict-head { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+  .verdict-badge {
+    font-size: 22px; font-weight: 700; letter-spacing: 0.5px;
+    padding: 6px 18px; border-radius: 8px; border: 1px solid var(--border);
+  }
+  .verdict-badge.BUY  { color: var(--up);   border-color: var(--up); }
+  .verdict-badge.SELL { color: var(--down); border-color: var(--down); }
+  .verdict-badge.WAIT { color: var(--ink-2); }
+  .verdict-sub { color: var(--ink-2); }
+  ul.conds { list-style: none; margin: 12px 0 0; }
+  ul.conds li { padding: 3px 0; color: var(--ink-2); }
+  ul.conds li::before { content: "✕ "; color: var(--muted); font-weight: 700; }
+  ul.conds li.met::before { content: "✓ "; color: var(--up); }
+  ul.conds li.na::before { content: "– "; color: var(--muted); }
+  ul.conds li.up::before { content: "▲ "; color: var(--up); }
+  ul.conds li.down::before { content: "▼ "; color: var(--down); }
+  .levels { display: flex; gap: 20px; flex-wrap: wrap; margin-top: 12px; }
+  .lv { min-width: 120px; }
+  .lv .k { color: var(--muted); font-size: 12px; }
+  .lv .v { font-variant-numeric: tabular-nums; font-size: 15px; font-weight: 600; }
+  .lv .p { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+  .small-note { color: var(--muted); font-size: 12px; margin-top: 12px; border-top: 1px solid var(--grid); padding-top: 8px; }
+
+  #chartwrap { position: relative; }
+  canvas { display: block; width: 100%; }
+  #tooltip {
+    position: absolute; pointer-events: none; display: none;
+    background: var(--page); border: 1px solid var(--baseline); border-radius: 6px;
+    padding: 6px 9px; font-size: 12px; color: var(--ink-2);
+    font-variant-numeric: tabular-nums; white-space: pre; z-index: 5;
+  }
+  footer { color: var(--muted); font-size: 12px; margin: 18px 0 8px; }
+</style>
+</head>
+<body>
+
+<h1>FX Market Analyzer <small>analysis only — no order execution</small></h1>
+<div class="disclaimer">This is not financial advice; analysis only; test on demo before any live use.</div>
+
+<div class="card">
+  <div class="row">
+    <div class="field"><label for="pair">Pair</label>
+      <select id="pair">
+        <option value="EUR/USD">EUR/USD</option>
+        <option value="USD/JPY">USD/JPY</option>
+      </select>
+    </div>
+    <div class="field"><label for="tf">Timeframe</label>
+      <select id="tf">
+        <option value="15m">15M</option>
+        <option value="1h" selected>1H</option>
+        <option value="4h">4H</option>
+      </select>
+    </div>
+    <div class="field"><label for="momo">Momentum indicator</label>
+      <select id="momo">
+        <option value="rsi" selected>RSI (14)</option>
+        <option value="macd">MACD (12,26,9)</option>
+      </select>
+    </div>
+    <div class="field"><label for="orb">ORB layer (optional)</label>
+      <select id="orb">
+        <option value="off" selected>Off</option>
+        <option value="london">London open (08:00 UTC)</option>
+        <option value="newyork">New York open (13:30 UTC)</option>
+        <option value="tokyo">Tokyo open (00:00 UTC)</option>
+      </select>
+    </div>
+  </div>
+
+  <div style="margin-top:16px">
+    <div class="tabs">
+      <button id="tab-tv" class="active">TradingView</button>
+      <button id="tab-api">API pull</button>
+      <button id="tab-paste">Paste CSV</button>
+      <button id="tab-file">Upload CSV</button>
+      <button id="tab-sample">Sample data</button>
+    </div>
+
+    <div id="pane-tv" class="tabpane active">
+      <div class="hint" style="margin-bottom:10px">
+        TradingView has no public price API for retail accounts, so the analyzer reads TradingView data by
+        <strong>file</strong>, not by key. Its export CSV (ISO or Unix timestamps, any trailing indicator columns) is parsed directly.
+      </div>
+      <ol style="margin:0 0 10px 18px; color:var(--ink-2); font-size:13px">
+        <li>Open your EUR/USD or USD/JPY chart and set the timeframe to 15m, 1H or 4H.</li>
+        <li>Scroll left far enough to load at least ~250 candles (EMA200 needs 220+).</li>
+        <li>Chart menu (⋯ top-right) → <strong>Export chart data…</strong> → CSV.</li>
+        <li>Load the file below.</li>
+      </ol>
+      <div class="row">
+        <input type="file" id="tvfile" accept=".csv,.txt,text/csv">
+        <button id="btn-tv" class="primary">Analyze TradingView export</button>
+      </div>
+      <div class="hint" style="margin-top:8px">
+        Export chart data is a paid TradingView feature (Plus / Premium tiers) — the free plan can't export.
+        On a free account, use the API pull tab instead; the analysis is identical either way.
+      </div>
+      <div style="margin-top:12px; border-top:1px solid var(--grid); padding-top:10px">
+        <button id="btn-tv-chart">Show live TradingView chart</button>
+        <span class="hint">Optional visual cross-check. Loads TradingView's embed script from their servers — nothing loads until you click.</span>
+        <div id="tvchart" style="margin-top:10px"></div>
+      </div>
+    </div>
+
+    <div id="pane-api" class="tabpane">
+      <div class="row">
+        <div class="field" style="flex:1; min-width:260px"><label for="apikey">Twelve Data API key (free tier — data only, not a brokerage credential; stored in this browser only)</label>
+          <input type="password" id="apikey" placeholder="paste your free key from twelvedata.com" autocomplete="off">
+        </div>
+        <button id="btn-fetch" class="primary">Fetch &amp; analyze</button>
+      </div>
+      <div class="hint">Pulls the last 500 candles for the selected pair/timeframe. Get a free key at twelvedata.com (no card required). Your key never leaves this browser except in requests to Twelve Data.</div>
+    </div>
+
+    <div id="pane-paste" class="tabpane">
+      <textarea id="csvtext" placeholder="datetime,open,high,low,close
+2026-07-01 09:00,1.08432,1.08511,1.08390,1.08477
+2026-07-01 10:00,1.08477,1.08530,1.08411,1.08429
+…"></textarea>
+      <div class="hint">Columns: datetime, open, high, low, close (header optional; comma, semicolon or tab separated; any extra columns such as volume are ignored). Oldest or newest first — rows are sorted by time.</div>
+      <div style="margin-top:8px"><button id="btn-paste" class="primary">Analyze pasted data</button></div>
+    </div>
+
+    <div id="pane-file" class="tabpane">
+      <input type="file" id="csvfile" accept=".csv,.txt,text/csv">
+      <div class="hint">Same format as pasted data.</div>
+      <div style="margin-top:8px"><button id="btn-file" class="primary">Analyze file</button></div>
+    </div>
+
+    <div id="pane-sample" class="tabpane">
+      <div class="hint">Loads 400 synthetic 1H candles (clearly labeled SAMPLE) so you can try the tool without any data source. Not real market prices.</div>
+      <div style="margin-top:8px"><button id="btn-sample" class="primary">Load sample &amp; analyze</button></div>
+    </div>
+
+    <div id="status" class="status"></div>
+  </div>
+</div>
+
+<div id="result" class="card" style="display:none">
+  <div class="verdict-head">
+    <div id="vbadge" class="verdict-badge WAIT">WAIT</div>
+    <div>
+      <div id="vtitle" style="font-weight:600"></div>
+      <div id="vreason" class="verdict-sub"></div>
+    </div>
+  </div>
+  <ul id="conds" class="conds"></ul>
+  <div id="levels" class="levels"></div>
+  <div class="small-note">
+    Signals require trend, zone and momentum to all agree (plus ADX &gt; 20). Anything less is WAIT by design — no weak signals.
+    Levels are ATR-based reference points only; you place (or skip) trades manually.<br>
+    <strong>This is not financial advice; analysis only; test on demo before any live use.</strong>
+  </div>
+</div>
+
+<div id="chartcard" class="card" style="display:none; padding:10px">
+  <div id="chartwrap">
+    <canvas id="chart" height="620"></canvas>
+    <div id="tooltip"></div>
+  </div>
+</div>
+
+<footer>Every analysis is computed fresh from the candles you provide — nothing about past verdicts is stored or fed back into future ones. Incomplete or inconsistent data defaults to WAIT.</footer>
+
+<script>
+"use strict";
+
+/* ---------------- indicator math (pure functions, no state) ---------------- */
+
+function ema(values, period) {
+  const out = new Array(values.length).fill(null);
+  if (values.length < period) return out;
+  let sum = 0;
+  for (let i = 0; i < period; i++) sum += values[i];
+  let prev = sum / period;
+  out[period - 1] = prev;
+  const k = 2 / (period + 1);
+  for (let i = period; i < values.length; i++) {
+    prev = prev + k * (values[i] - prev);
+    out[i] = prev;
+  }
+  return out;
+}
+
+function rsi(closes, period = 14) {
+  const out = new Array(closes.length).fill(null);
+  if (closes.length <= period) return out;
+  let gain = 0, loss = 0;
+  for (let i = 1; i <= period; i++) {
+    const d = closes[i] - closes[i - 1];
+    if (d >= 0) gain += d; else loss -= d;
+  }
+  let avgG = gain / period, avgL = loss / period;
+  out[period] = avgL === 0 ? 100 : 100 - 100 / (1 + avgG / avgL);
+  for (let i = period + 1; i < closes.length; i++) {
+    const d = closes[i] - closes[i - 1];
+    avgG = (avgG * (period - 1) + Math.max(d, 0)) / period;
+    avgL = (avgL * (period - 1) + Math.max(-d, 0)) / period;
+    out[i] = avgL === 0 ? 100 : 100 - 100 / (1 + avgG / avgL);
+  }
+  return out;
+}
+
+function trueRanges(c) {
+  const tr = new Array(c.length).fill(null);
+  for (let i = 1; i < c.length; i++) {
+    tr[i] = Math.max(c[i].h - c[i].l, Math.abs(c[i].h - c[i - 1].c), Math.abs(c[i].l - c[i - 1].c));
+  }
+  return tr;
+}
+
+function atr(candles, period = 14) {
+  const tr = trueRanges(candles);
+  const out = new Array(candles.length).fill(null);
+  if (candles.length <= period) return out;
+  let sum = 0;
+  for (let i = 1; i <= period; i++) sum += tr[i];
+  let prev = sum / period;
+  out[period] = prev;
+  for (let i = period + 1; i < candles.length; i++) {
+    prev = (prev * (period - 1) + tr[i]) / period;
+    out[i] = prev;
+  }
+  return out;
+}
+
+function adx(candles, period = 14) {
+  const n = candles.length;
+  const out = { adx: new Array(n).fill(null), pdi: new Array(n).fill(null), mdi: new Array(n).fill(null) };
+  if (n <= 2 * period) return out;
+  const tr = trueRanges(candles);
+  const pdm = new Array(n).fill(0), mdm = new Array(n).fill(0);
+  for (let i = 1; i < n; i++) {
+    const up = candles[i].h - candles[i - 1].h;
+    const dn = candles[i - 1].l - candles[i].l;
+    pdm[i] = (up > dn && up > 0) ? up : 0;
+    mdm[i] = (dn > up && dn > 0) ? dn : 0;
+  }
+  let sTR = 0, sP = 0, sM = 0;
+  for (let i = 1; i <= period; i++) { sTR += tr[i]; sP += pdm[i]; sM += mdm[i]; }
+  const dx = new Array(n).fill(null);
+  for (let i = period; i < n; i++) {
+    if (i > period) {
+      sTR = sTR - sTR / period + tr[i];
+      sP = sP - sP / period + pdm[i];
+      sM = sM - sM / period + mdm[i];
+    }
+    const pdi = sTR === 0 ? 0 : 100 * sP / sTR;
+    const mdi = sTR === 0 ? 0 : 100 * sM / sTR;
+    out.pdi[i] = pdi; out.mdi[i] = mdi;
+    dx[i] = (pdi + mdi) === 0 ? 0 : 100 * Math.abs(pdi - mdi) / (pdi + mdi);
+  }
+  let sum = 0;
+  for (let i = period; i < 2 * period; i++) sum += dx[i];
+  let prev = sum / period;
+  out.adx[2 * period - 1] = prev;
+  for (let i = 2 * period; i < n; i++) {
+    prev = (prev * (period - 1) + dx[i]) / period;
+    out.adx[i] = prev;
+  }
+  return out;
+}
+
+function macd(closes, fast = 12, slow = 26, signalP = 9) {
+  const ef = ema(closes, fast), es = ema(closes, slow);
+  const line = closes.map((_, i) => (ef[i] != null && es[i] != null) ? ef[i] - es[i] : null);
+  const start = line.findIndex(v => v != null);
+  const valid = line.slice(start);
+  const sig = ema(valid, signalP);
+  const signal = new Array(closes.length).fill(null);
+  for (let i = 0; i < sig.length; i++) if (sig[i] != null) signal[start + i] = sig[i];
+  const hist = line.map((v, i) => (v != null && signal[i] != null) ? v - signal[i] : null);
+  return { line, signal, hist };
+}
+
+/* Median S/R line (TD-style): midpoint of the highest high and lowest low
+   over the lookback window, per bar. Below = discount, above = premium. */
+function medianLine(candles, lookback = 100) {
+  const out = new Array(candles.length).fill(null);
+  for (let i = 0; i < candles.length; i++) {
+    const s = Math.max(0, i - lookback + 1);
+    let hh = -Infinity, ll = Infinity;
+    for (let j = s; j <= i; j++) { if (candles[j].h > hh) hh = candles[j].h; if (candles[j].l < ll) ll = candles[j].l; }
+    out[i] = (hh + ll) / 2;
+  }
+  return out;
+}
+
+/* ---------------- data parsing & validation ---------------- */
+
+/* Handles plain OHLC CSV, TradingView "Export chart data" CSV (time column may be
+   ISO-8601 or a Unix epoch, with any number of trailing indicator columns), and
+   MT4/MT5 exports. Column roles are read from the header when there is one;
+   otherwise the first five columns are taken positionally as time,O,H,L,C. */
+const COL_ALIASES = {
+  t: ["time", "date", "datetime", "date time", "timestamp", "local time", "gmt time", "open time"],
+  o: ["open", "o"],
+  h: ["high", "h", "max"],
+  l: ["low", "l", "min"],
+  c: ["close", "c", "close/last", "price", "adj close", "last"],
+};
+
+const splitRow = (row, d) => row.split(d).map(p => p.trim().replace(/^"|"$/g, ""));
+
+/* tolerate European decimal commas in semicolon-separated files */
+const num = v => parseFloat(String(v).replace(/\s/g, "").replace(/^(-?\d+),(\d+)$/, "$1.$2"));
+
+function parseTime(raw) {
+  let s = String(raw == null ? "" : raw).trim().replace(/^"|"$/g, "");
+  if (!s) return NaN;
+  if (/^-?\d+$/.test(s)) {                       // Unix epoch — seconds or milliseconds
+    const n = Number(s);
+    return s.replace("-", "").length <= 11 ? n * 1000 : n;
+  }
+  s = s.replace(/^(\d{4})\.(\d{2})\.(\d{2})/, "$1-$2-$3");   // MT4/MT5 dotted dates
+  if (/[zZ]$/.test(s) || /[+-]\d{2}:?\d{2}$/.test(s)) return Date.parse(s);  // explicit zone
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return Date.parse(s + "T00:00:00Z");
+  // naive datetime: read as UTC so verdicts don't shift with the viewer's timezone
+  let iso = s.replace(" ", "T");
+  if (/T\d{2}:\d{2}$/.test(iso)) iso += ":00";
+  const t = Date.parse(iso + "Z");
+  return isFinite(t) ? t : Date.parse(s);
+}
+
+/* A comma-separated file and a semicolon-separated file with decimal commas can both
+   split into five plausible-looking fields, so the delimiter is chosen by which one
+   actually yields valid candles rather than by counting separators. */
+function parseCSV(text) {
+  const rows = text.split(/\r?\n/).map(r => r.trim()).filter(r => r.length);
+  if (!rows.length) return { candles: [], badRows: 0, dupRows: 0, header: null };
+  let best = null;
+  for (const d of [",", ";", "\t"]) {
+    const attempt = parseWith(rows, d);
+    if (!best || attempt.candles.length > best.candles.length) best = attempt;
+  }
+  const candles = best.candles;
+  const dedup = candles.filter((c, i) => i === 0 || c.t !== candles[i - 1].t);
+  return { candles: dedup, badRows: best.bad, dupRows: candles.length - dedup.length, header: best.header };
+}
+
+function parseWith(rows, delim) {
+  const first = splitRow(rows[0], delim);
+  let idx = { t: 0, o: 1, h: 2, l: 3, c: 4 };
+  let header = null, start = 0;
+
+  const firstIsNumeric = first.slice(1, 5).every(v => isFinite(num(v)));
+  if (!firstIsNumeric) {
+    start = 1;
+    const names = first.map(n => n.toLowerCase().replace(/[_\s]+/g, " ").trim());
+    const found = {};
+    for (const role of Object.keys(COL_ALIASES)) {
+      const i = names.findIndex(n => COL_ALIASES[role].includes(n));
+      if (i >= 0) found[role] = i;
+    }
+    if (["t", "o", "h", "l", "c"].every(r => r in found)) { idx = found; header = names; }
+  }
+
+  const candles = [];
+  let bad = 0;
+  for (let r = start; r < rows.length; r++) {
+    const p = splitRow(rows[r], delim);
+    if (p.length < 5) { bad++; continue; }
+    const t = parseTime(p[idx.t]);
+    const o = num(p[idx.o]), h = num(p[idx.h]), l = num(p[idx.l]), c = num(p[idx.c]);
+    if (!isFinite(t) || [o, h, l, c].some(v => !isFinite(v))) { bad++; continue; }
+    if (h < l || h < Math.max(o, c) - 1e-9 || l > Math.min(o, c) + 1e-9) { bad++; continue; }
+    candles.push({ t, o, h, l, c });
+  }
+  candles.sort((a, b) => a.t - b.t);
+  return { candles, bad, header };
+}
+
+const MIN_BARS = 220; // EMA200 seed + warmup
+
+function validateData(candles) {
+  const issues = [];
+  if (candles.length < MIN_BARS)
+    issues.push(`insufficient data: ${candles.length} candles, need at least ${MIN_BARS} for EMA200`);
+  if (candles.length >= 3) {
+    const gaps = [];
+    for (let i = 1; i < candles.length; i++) gaps.push(candles[i].t - candles[i - 1].t);
+    gaps.sort((a, b) => a - b);
+    const typical = gaps[Math.floor(gaps.length / 2)];
+    const big = gaps.filter(g => g > typical * 12).length;
+    if (big > 3) issues.push(`${big} large time gaps detected — data may be incomplete`);
+  }
+  return issues;
+}
+
+/* ---------------- analysis (stateless: candles + settings in, verdict out) ---------------- */
+
+function analyze(candles, settings) {
+  const closes = candles.map(c => c.c);
+  const last = candles.length - 1;
+  const price = closes[last];
+  const jpy = settings.pair.includes("JPY");
+  const pip = jpy ? 0.01 : 0.0001;
+  const dec = jpy ? 3 : 5;
+  const fmt = v => v.toFixed(dec);
+
+  const ind = {
+    ema200: ema(closes, 200),
+    atr14: atr(candles, 14),
+    adx14: adx(candles, 14),
+    rsi14: rsi(closes, 14),
+    macd: macd(closes),
+    median: medianLine(candles, 100),
+  };
+
+  const conds = [];
+  const dataIssues = validateData(candles);
+  if (dataIssues.length) {
+    return { verdict: "WAIT", reason: "Data check failed — defaulting to WAIT. " + dataIssues.join("; ") + ".",
+             conds: dataIssues.map(d => ({ label: d, met: false })), levels: null, ind, price, fmt, pip, dec };
+  }
+
+  const e = ind.ema200[last], a = ind.atr14[last], x = ind.adx14.adx[last], m = ind.median[last];
+  if ([e, a, x, m].some(v => v == null)) {
+    return { verdict: "WAIT", reason: "Indicators not fully warmed up — defaulting to WAIT.",
+             conds: [{ label: "indicator warmup incomplete", met: false }], levels: null, ind, price, fmt, pip, dec };
+  }
+
+  // 1. trend
+  const trendBull = price > e, trendBear = price < e;
+  conds.push({ label: `Trend (EMA200): price ${fmt(price)} is ${trendBull ? "above" : trendBear ? "below" : "at"} EMA200 ${fmt(e)} → ${trendBull ? "bullish" : trendBear ? "bearish" : "neutral"}`, met: true, dir: trendBull ? 1 : trendBear ? -1 : 0 });
+
+  // 2. zone
+  const discount = price < m, premium = price > m;
+  conds.push({ label: `Zone (median S/R): price is in the ${discount ? "discount" : premium ? "premium" : "median"} zone (median ${fmt(m)})`, met: true, dir: discount ? 1 : premium ? -1 : 0 });
+
+  // 3. momentum
+  let momoDir = 0, momoText = "";
+  if (settings.momo === "rsi") {
+    const r = ind.rsi14, rv = r[last], rp = r[last - 1];
+    const recent = r.slice(Math.max(0, last - 4), last + 1).filter(v => v != null);
+    const rising = rv != null && rp != null && rv > rp;
+    const falling = rv != null && rp != null && rv < rp;
+    const wasBelow50 = recent.some(v => v < 50);
+    const wasAbove50 = recent.some(v => v > 50);
+    if (rising && wasBelow50 && rv <= 70) momoDir = 1;
+    else if (falling && wasAbove50 && rv >= 30) momoDir = -1;
+    momoText = `RSI(14) ${rv.toFixed(1)} — ${rising ? "rising" : falling ? "falling" : "flat"}` +
+      (momoDir === 1 ? ", turning up from below 50 → bullish"
+       : momoDir === -1 ? ", turning down from above 50 → bearish"
+       : " → no clear momentum turn");
+  } else {
+    const { line, signal, hist } = ind.macd;
+    const lv = line[last], sv = signal[last], hv = hist[last], hp = hist[last - 1];
+    if (lv != null && sv != null && hv != null && hp != null) {
+      if (lv > sv && hv > hp) momoDir = 1;
+      else if (lv < sv && hv < hp) momoDir = -1;
+      momoText = `MACD ${lv > sv ? "above" : "below"} signal, histogram ${hv > hp ? "rising" : hv < hp ? "falling" : "flat"} → ${momoDir === 1 ? "bullish" : momoDir === -1 ? "bearish" : "mixed"}`;
+    } else momoText = "MACD not available";
+  }
+  conds.push({ label: `Momentum: ${momoText}`, met: true, dir: momoDir });
+
+  // ADX gate
+  const adxOK = x > 20;
+  conds.push({ label: `Trend strength: ADX(14) ${x.toFixed(1)} ${adxOK ? "> 20 — trending market" : "≤ 20 — sideways/chop, signals suppressed"}`, met: adxOK });
+
+  // ORB (optional)
+  let orbDir = null, orbInfo = null;
+  if (settings.orb !== "off") {
+    orbInfo = openingRange(candles, settings.orb, settings.tf);
+    if (orbInfo) {
+      if (price > orbInfo.high) orbDir = 1;
+      else if (price < orbInfo.low) orbDir = -1;
+      else orbDir = 0;
+      conds.push({ label: `ORB (${orbInfo.name}): opening range ${fmt(orbInfo.low)}–${fmt(orbInfo.high)}; price ${orbDir === 1 ? "broke above → bullish" : orbDir === -1 ? "broke below → bearish" : "still inside range → no breakout"}`, met: orbDir !== 0 });
+    } else {
+      conds.push({ label: "ORB: no candles found for the selected session in this data — treated as unconfirmed", met: false });
+      orbDir = 0;
+    }
+  }
+
+  // combine: trend + zone + momentum must ALL agree; ADX gate; ORB if enabled
+  const dirs = [trendBull ? 1 : trendBear ? -1 : 0, discount ? 1 : premium ? -1 : 0, momoDir];
+  const allBull = dirs.every(d => d === 1);
+  const allBear = dirs.every(d => d === -1);
+  const agree = allBull || allBear;
+  const orbBlocks = settings.orb !== "off" && ((allBull && orbDir !== 1) || (allBear && orbDir !== -1));
+
+  let verdict = "WAIT", reason;
+  if (!adxOK) {
+    reason = `ADX ${x.toFixed(1)} is at or below 20 — the market looks sideways, so no signal is issued even though other conditions may line up.`;
+  } else if (agree && !orbBlocks) {
+    verdict = allBull ? "BUY" : "SELL";
+    reason = allBull
+      ? "All three legs agree: price is above EMA200 (uptrend), in the discount zone below the median line, and momentum is turning up. ADX confirms a trending market."
+      : "All three legs agree: price is below EMA200 (downtrend), in the premium zone above the median line, and momentum is turning down. ADX confirms a trending market.";
+    if (settings.orb !== "off") reason += " ORB breakout also confirms.";
+  } else if (agree && orbBlocks) {
+    reason = "Trend, zone and momentum agree, but the ORB layer is enabled and price has not broken the opening range in that direction — WAIT.";
+  } else {
+    const agreeing = Math.max(dirs.filter(d => d === 1).length, dirs.filter(d => d === -1).length);
+    reason = `Only ${agreeing} of 3 conditions point the same way — no clear setup. This tool does not issue weak signals; it waits for trend, zone and momentum to align.`;
+  }
+
+  // ATR-based reference levels (shown for any verdict direction; null for WAIT)
+  let levels = null;
+  if (verdict === "BUY" || verdict === "SELL") {
+    const dir = verdict === "BUY" ? 1 : -1;
+    const sl = price - dir * 1.5 * a;
+    const tp1 = price + dir * 1.5 * a;
+    const tp2 = price + dir * 2.5 * a;
+    levels = { entry: price, sl, tp1, tp2, atr: a,
+      slPips: Math.abs(price - sl) / pip, tp1Pips: Math.abs(tp1 - price) / pip, tp2Pips: Math.abs(tp2 - price) / pip };
+  }
+
+  return { verdict, reason, conds, levels, ind, price, fmt, pip, dec, orbInfo };
+}
+
+const SESSIONS = { london: { name: "London 08:00 UTC", h: 8, m: 0 }, newyork: { name: "New York 13:30 UTC", h: 13, m: 30 }, tokyo: { name: "Tokyo 00:00 UTC", h: 0, m: 0 } };
+
+/* opening range = candles in the first 60 minutes after the most recent session open
+   that falls within the data (for 4H, the single candle covering the open) */
+function openingRange(candles, sessionKey, tf) {
+  const s = SESSIONS[sessionKey];
+  const lastT = candles[candles.length - 1].t;
+  const d = new Date(lastT);
+  let open = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), s.h, s.m);
+  if (open > lastT) open -= 86400000;
+  const windowMs = tf === "4h" ? 4 * 3600000 : 3600000;
+  const inRange = candles.filter(c => c.t >= open && c.t < open + windowMs);
+  if (!inRange.length) return null;
+  return { name: s.name, high: Math.max(...inRange.map(c => c.h)), low: Math.min(...inRange.map(c => c.l)), open };
+}
+
+/* ---------------- chart ---------------- */
+
+const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+let chartState = null;
+
+function drawChart(candles, res, settings) {
+  const canvas = document.getElementById("chart");
+  const wrap = document.getElementById("chartwrap");
+  const dpr = window.devicePixelRatio || 1;
+  const W = wrap.clientWidth, H = 620;
+  canvas.width = W * dpr; canvas.height = H * dpr;
+  canvas.style.height = H + "px";
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  const N = Math.min(candles.length, 160);
+  const view = candles.slice(-N);
+  const off = candles.length - N;
+  const padR = 64, padL = 8;
+  const plotW = W - padL - padR;
+  const panels = { price: { y: 8, h: 330 }, momo: { y: 358, h: 120 }, adx: { y: 498, h: 100 } };
+
+  ctx.fillStyle = css("--surface");
+  ctx.fillRect(0, 0, W, H);
+
+  // ---- price panel scale
+  let pmin = Infinity, pmax = -Infinity;
+  for (const c of view) { pmin = Math.min(pmin, c.l); pmax = Math.max(pmax, c.h); }
+  for (let i = off; i < candles.length; i++) {
+    const e = res.ind.ema200[i], m = res.ind.median[i];
+    if (e != null) { pmin = Math.min(pmin, e); pmax = Math.max(pmax, e); }
+    if (m != null) { pmin = Math.min(pmin, m); pmax = Math.max(pmax, m); }
+  }
+  if (res.levels) { pmin = Math.min(pmin, res.levels.sl, res.levels.tp2); pmax = Math.max(pmax, res.levels.sl, res.levels.tp2); }
+  const ppad = (pmax - pmin) * 0.06; pmin -= ppad; pmax += ppad;
+  const py = v => panels.price.y + panels.price.h * (1 - (v - pmin) / (pmax - pmin));
+  const xAt = i => padL + plotW * (i + 0.5) / N;
+  const cw = Math.max(2, plotW / N - 2);
+
+  // premium/discount shading around current median
+  const medNow = res.ind.median[candles.length - 1];
+  if (medNow != null) {
+    const my = py(medNow);
+    ctx.fillStyle = "rgba(208,59,59,0.06)";
+    ctx.fillRect(padL, panels.price.y, plotW, Math.max(0, my - panels.price.y));
+    ctx.fillStyle = "rgba(12,163,12,0.06)";
+    ctx.fillRect(padL, my, plotW, Math.max(0, panels.price.y + panels.price.h - my));
+  }
+
+  // gridlines + right-axis price labels
+  ctx.strokeStyle = css("--grid"); ctx.lineWidth = 1;
+  ctx.fillStyle = css("--muted"); ctx.font = "11px system-ui, sans-serif"; ctx.textBaseline = "middle";
+  for (let g = 0; g <= 4; g++) {
+    const v = pmin + (pmax - pmin) * g / 4, y = py(v);
+    ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL + plotW, y); ctx.stroke();
+    ctx.fillText(res.fmt(v), padL + plotW + 6, y);
+  }
+
+  // candles
+  for (let i = 0; i < N; i++) {
+    const c = view[i], x = xAt(i);
+    const up = c.c >= c.o;
+    ctx.strokeStyle = ctx.fillStyle = up ? css("--up") : css("--down");
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(x, py(c.h)); ctx.lineTo(x, py(c.l)); ctx.stroke();
+    const yO = py(c.o), yC = py(c.c);
+    ctx.fillRect(x - cw / 2, Math.min(yO, yC), cw, Math.max(1, Math.abs(yC - yO)));
+  }
+
+  // EMA200 + median lines
+  const drawLine = (arr, color, dash) => {
+    ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.setLineDash(dash || []);
+    ctx.beginPath(); let started = false;
+    for (let i = 0; i < N; i++) {
+      const v = arr[off + i]; if (v == null) continue;
+      const x = xAt(i), y = py(v);
+      if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
+    }
+    ctx.stroke(); ctx.setLineDash([]);
+  };
+  drawLine(res.ind.ema200, css("--ema"));
+  drawLine(res.ind.median, css("--median"), [6, 4]);
+
+  // direct labels for overlay lines (identity not by color alone)
+  ctx.font = "11px system-ui, sans-serif"; ctx.textBaseline = "middle";
+  const lastEma = res.ind.ema200[candles.length - 1];
+  if (lastEma != null) { ctx.fillStyle = css("--ema"); ctx.fillText("EMA200", padL + 4, py(lastEma) - 8); }
+  if (medNow != null) { ctx.fillStyle = css("--median"); ctx.fillText("median S/R", padL + 4, py(medNow) + 10); }
+
+  // SL/TP reference lines
+  if (res.levels) {
+    const lv = res.levels;
+    const mark = (v, label, color) => {
+      const y = py(v);
+      ctx.strokeStyle = color; ctx.lineWidth = 1; ctx.setLineDash([2, 3]);
+      ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL + plotW, y); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle = color; ctx.fillText(label + " " + res.fmt(v), padL + plotW - 130, y - 7);
+    };
+    mark(lv.sl, "SL", css("--down"));
+    mark(lv.tp1, "TP1", css("--up"));
+    mark(lv.tp2, "TP2", css("--up"));
+  }
+
+  // ORB range
+  if (res.orbInfo) {
+    ctx.strokeStyle = css("--warn"); ctx.lineWidth = 1; ctx.setLineDash([4, 4]);
+    [res.orbInfo.high, res.orbInfo.low].forEach(v => {
+      const y = py(v);
+      ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL + plotW, y); ctx.stroke();
+    });
+    ctx.setLineDash([]);
+    ctx.fillStyle = css("--warn");
+    ctx.fillText("ORB", padL + 4, py(res.orbInfo.high) - 8);
+  }
+
+  // ---- momentum sub-panel
+  const mp = panels.momo;
+  ctx.fillStyle = css("--muted"); ctx.font = "11px system-ui, sans-serif";
+  if (settings.momo === "rsi") {
+    const my = v => mp.y + mp.h * (1 - v / 100);
+    [30, 50, 70].forEach(v => {
+      ctx.strokeStyle = css(v === 50 ? "--baseline" : "--grid"); ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(padL, my(v)); ctx.lineTo(padL + plotW, my(v)); ctx.stroke();
+      ctx.fillStyle = css("--muted"); ctx.fillText(v, padL + plotW + 6, my(v));
+    });
+    ctx.strokeStyle = css("--momentum"); ctx.lineWidth = 2;
+    ctx.beginPath(); let st = false;
+    for (let i = 0; i < N; i++) {
+      const v = res.ind.rsi14[off + i]; if (v == null) continue;
+      const x = xAt(i), y = my(v);
+      if (!st) { ctx.moveTo(x, y); st = true; } else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+    ctx.fillStyle = css("--momentum"); ctx.fillText("RSI(14)", padL + 4, mp.y + 10);
+  } else {
+    const { line, signal, hist } = res.ind.macd;
+    let mmin = Infinity, mmax = -Infinity;
+    for (let i = off; i < candles.length; i++) for (const v of [line[i], signal[i], hist[i]])
+      if (v != null) { mmin = Math.min(mmin, v); mmax = Math.max(mmax, v); }
+    const mpad = (mmax - mmin) * 0.1 || 1; mmin -= mpad; mmax += mpad;
+    const my = v => mp.y + mp.h * (1 - (v - mmin) / (mmax - mmin));
+    ctx.strokeStyle = css("--baseline");
+    ctx.beginPath(); ctx.moveTo(padL, my(0)); ctx.lineTo(padL + plotW, my(0)); ctx.stroke();
+    for (let i = 0; i < N; i++) {
+      const v = hist[off + i]; if (v == null) continue;
+      const x = xAt(i);
+      ctx.fillStyle = v >= 0 ? "rgba(12,163,12,0.5)" : "rgba(208,59,59,0.5)";
+      const y0 = my(0), y1 = my(v);
+      ctx.fillRect(x - cw / 2, Math.min(y0, y1), cw, Math.max(1, Math.abs(y1 - y0)));
+    }
+    const mline = (arr, color) => {
+      ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.beginPath(); let st = false;
+      for (let i = 0; i < N; i++) {
+        const v = arr[off + i]; if (v == null) continue;
+        const x = xAt(i), y = my(v);
+        if (!st) { ctx.moveTo(x, y); st = true; } else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    };
+    mline(line, css("--momentum")); mline(signal, css("--momentum-2"));
+    ctx.fillStyle = css("--momentum"); ctx.fillText("MACD", padL + 4, mp.y + 10);
+    ctx.fillStyle = css("--momentum-2"); ctx.fillText("signal", padL + 44, mp.y + 10);
+  }
+
+  // ---- ADX sub-panel
+  const ap = panels.adx;
+  const amax = Math.max(40, ...res.ind.adx14.adx.slice(off).filter(v => v != null)) * 1.1;
+  const ay = v => ap.y + ap.h * (1 - v / amax);
+  ctx.strokeStyle = css("--grid"); ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(padL, ay(20)); ctx.lineTo(padL + plotW, ay(20)); ctx.stroke();
+  ctx.fillStyle = css("--muted"); ctx.fillText("20", padL + plotW + 6, ay(20));
+  ctx.strokeStyle = css("--adx"); ctx.lineWidth = 2;
+  ctx.beginPath(); let st2 = false;
+  for (let i = 0; i < N; i++) {
+    const v = res.ind.adx14.adx[off + i]; if (v == null) continue;
+    const x = xAt(i), y = ay(v);
+    if (!st2) { ctx.moveTo(x, y); st2 = true; } else ctx.lineTo(x, y);
+  }
+  ctx.stroke();
+  const lastAdx = res.ind.adx14.adx[candles.length - 1];
+  ctx.fillStyle = css("--adx");
+  ctx.fillText("ADX(14)" + (lastAdx != null ? " " + lastAdx.toFixed(1) : ""), padL + 4, ap.y + 10);
+
+  // time axis labels
+  ctx.fillStyle = css("--muted");
+  for (let i = 0; i < N; i += Math.ceil(N / 6)) {
+    const d = new Date(view[i].t);
+    const lbl = d.toISOString().slice(5, 16).replace("T", " ");
+    ctx.fillText(lbl, xAt(i) - 20, H - 8);
+  }
+
+  chartState = { view, off, N, padL, plotW, panels, res, xAt, py, W, H };
+}
+
+/* crosshair + tooltip */
+(function () {
+  const canvas = document.getElementById("chart");
+  const tip = document.getElementById("tooltip");
+  canvas.addEventListener("mousemove", e => {
+    if (!chartState) return;
+    const rect = canvas.getBoundingClientRect();
+    const x = e.clientX - rect.left, y = e.clientY - rect.top;
+    const { N, padL, plotW, view, off, res } = chartState;
+    const i = Math.min(N - 1, Math.max(0, Math.floor((x - padL) / plotW * N)));
+    if (x < padL || x > padL + plotW) { tip.style.display = "none"; drawChart(currentCandles, res, currentSettings); return; }
+    const c = view[i];
+    const gi = off + i;
+    const d = new Date(c.t).toISOString().slice(0, 16).replace("T", " ");
+    const r = res.ind.rsi14[gi], ax = res.ind.adx14.adx[gi];
+    tip.textContent = `${d} UTC\nO ${res.fmt(c.o)}  H ${res.fmt(c.h)}\nL ${res.fmt(c.l)}  C ${res.fmt(c.c)}` +
+      (r != null ? `\nRSI ${r.toFixed(1)}` : "") + (ax != null ? `  ADX ${ax.toFixed(1)}` : "");
+    tip.style.display = "block";
+    tip.style.left = Math.min(x + 14, chartState.W - 170) + "px";
+    tip.style.top = Math.max(4, y - 10) + "px";
+    // redraw with crosshair
+    drawChart(currentCandles, res, currentSettings);
+    const ctx = canvas.getContext("2d");
+    const dpr = window.devicePixelRatio || 1;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.strokeStyle = "rgba(255,255,255,0.25)"; ctx.lineWidth = 1; ctx.setLineDash([3, 3]);
+    const cx = chartState.xAt(i);
+    ctx.beginPath(); ctx.moveTo(cx, 8); ctx.lineTo(cx, chartState.H - 22); ctx.stroke();
+    ctx.setLineDash([]);
+  });
+  canvas.addEventListener("mouseleave", () => {
+    tip.style.display = "none";
+    if (chartState) drawChart(currentCandles, chartState.res, currentSettings);
+  });
+})();
+
+/* ---------------- UI wiring ---------------- */
+
+let currentCandles = null, currentSettings = null;
+
+function getSettings() {
+  return {
+    pair: document.getElementById("pair").value,
+    tf: document.getElementById("tf").value,
+    momo: document.getElementById("momo").value,
+    orb: document.getElementById("orb").value,
+  };
+}
+
+function setStatus(msg, cls) {
+  const el = document.getElementById("status");
+  el.textContent = msg; el.className = "status " + (cls || "");
+}
+
+function runAnalysis(candles, sourceNote) {
+  const settings = getSettings();
+  currentCandles = candles; currentSettings = settings;
+  const res = analyze(candles, settings);
+
+  const badge = document.getElementById("vbadge");
+  badge.textContent = res.verdict; badge.className = "verdict-badge " + res.verdict;
+  document.getElementById("vtitle").textContent =
+    `${settings.pair} · ${settings.tf.toUpperCase()} · ${candles.length} candles · last close ${res.fmt(res.price)}` +
+    (sourceNote ? ` · ${sourceNote}` : "");
+  document.getElementById("vreason").textContent = res.reason;
+
+  const ul = document.getElementById("conds");
+  ul.innerHTML = "";
+  for (const c of res.conds) {
+    const li = document.createElement("li");
+    li.textContent = c.label;
+    if (c.dir === 1) li.className = "up";
+    else if (c.dir === -1) li.className = "down";
+    else if (c.dir === 0) li.className = "na";
+    else if (c.met) li.className = "met";
+    ul.appendChild(li);
+  }
+
+  const lv = document.getElementById("levels");
+  lv.innerHTML = "";
+  if (res.levels) {
+    const pipsFmt = p => `(${p.toFixed(1)} pips)`;
+    const items = [
+      ["Entry reference", res.fmt(res.levels.entry), ""],
+      ["Stop-loss (1.5×ATR)", res.fmt(res.levels.sl), pipsFmt(res.levels.slPips)],
+      ["Take-profit 1 (1.5×ATR)", res.fmt(res.levels.tp1), pipsFmt(res.levels.tp1Pips)],
+      ["Take-profit 2 (2.5×ATR)", res.fmt(res.levels.tp2), pipsFmt(res.levels.tp2Pips)],
+      ["ATR(14)", res.fmt(res.levels.atr), ""],
+    ];
+    for (const [k, v, p] of items) {
+      const d = document.createElement("div"); d.className = "lv";
+      d.innerHTML = `<div class="k"></div><div class="v"></div><div class="p"></div>`;
+      d.children[0].textContent = k; d.children[1].textContent = v; d.children[2].textContent = p;
+      lv.appendChild(d);
+    }
+  }
+
+  document.getElementById("result").style.display = "block";
+  document.getElementById("chartcard").style.display = "block";
+  drawChart(candles, res, settings);
+}
+
+/* tabs */
+const tabs = ["tv", "api", "paste", "file", "sample"];
+tabs.forEach(t => {
+  document.getElementById("tab-" + t).addEventListener("click", () => {
+    tabs.forEach(u => {
+      document.getElementById("tab-" + u).classList.toggle("active", u === t);
+      document.getElementById("pane-" + u).classList.toggle("active", u === t);
+    });
+  });
+});
+
+/* API fetch (Twelve Data free tier) */
+document.getElementById("apikey").value = localStorage.getItem("td_apikey") || "";
+document.getElementById("btn-fetch").addEventListener("click", async () => {
+  const key = document.getElementById("apikey").value.trim();
+  if (!key) { setStatus("Enter a Twelve Data API key (free at twelvedata.com), or use the Paste CSV / Sample tabs.", "err"); return; }
+  localStorage.setItem("td_apikey", key);
+  const s = getSettings();
+  const interval = { "15m": "15min", "1h": "1h", "4h": "4h" }[s.tf];
+  setStatus("Fetching " + s.pair + " " + s.tf.toUpperCase() + "…");
+  try {
+    const url = `https://api.twelvedata.com/time_series?symbol=${encodeURIComponent(s.pair)}&interval=${interval}&outputsize=500&timezone=UTC&apikey=${encodeURIComponent(key)}`;
+    const resp = await fetch(url);
+    const json = await resp.json();
+    if (json.status === "error" || !json.values) throw new Error(json.message || "no data returned");
+    const candles = json.values.map(v => ({
+      t: Date.parse(v.datetime.replace(" ", "T") + (v.datetime.length <= 10 ? "T00:00:00Z" : "Z")),
+      o: +v.open, h: +v.high, l: +v.low, c: +v.close,
+    })).filter(c => isFinite(c.t)).sort((a, b) => a.t - b.t);
+    setStatus(`Fetched ${candles.length} candles from Twelve Data.`, "ok");
+    runAnalysis(candles, "live API data");
+  } catch (err) {
+    setStatus("API fetch failed: " + err.message + " — you can paste CSV data instead.", "err");
+  }
+});
+
+/* paste */
+document.getElementById("btn-paste").addEventListener("click", () => {
+  const { candles, badRows, dupRows } = parseCSV(document.getElementById("csvtext").value);
+  if (!candles.length) { setStatus("No valid rows found. Expected: datetime, open, high, low, close.", "err"); return; }
+  let note = `Parsed ${candles.length} candles.`;
+  if (badRows) note += ` Skipped ${badRows} malformed rows.`;
+  if (dupRows) note += ` Dropped ${dupRows} duplicate timestamps.`;
+  setStatus(note, badRows ? "" : "ok");
+  runAnalysis(candles, "pasted data");
+});
+
+/* file (shared by the Upload CSV and TradingView tabs) */
+async function analyzeFile(inputId, note) {
+  const f = document.getElementById(inputId).files[0];
+  if (!f) { setStatus("Choose a CSV file first.", "err"); return; }
+  const { candles, badRows, dupRows, header } = parseCSV(await f.text());
+  if (!candles.length) { setStatus(`No valid OHLC rows found in ${f.name}. Expected a time column plus open, high, low and close.`, "err"); return; }
+  let msg = `Parsed ${candles.length} candles from ${f.name}`;
+  msg += header ? ` (columns matched from header: ${header.filter(Boolean).slice(0, 6).join(", ")}).` : " (read positionally — no header row detected).";
+  if (badRows) msg += ` Skipped ${badRows} unusable rows.`;
+  if (dupRows) msg += ` Dropped ${dupRows} duplicate timestamps.`;
+  setStatus(msg, badRows ? "" : "ok");
+  runAnalysis(candles, note);
+}
+document.getElementById("btn-file").addEventListener("click", () => analyzeFile("csvfile", "uploaded file"));
+document.getElementById("btn-tv").addEventListener("click", () => analyzeFile("tvfile", "TradingView export"));
+
+/* optional TradingView chart embed — third-party script, loaded only on request */
+document.getElementById("btn-tv-chart").addEventListener("click", () => {
+  const host = document.getElementById("tvchart");
+  const s = getSettings();
+  const symbol = s.pair === "USD/JPY" ? "FX:USDJPY" : "FX:EURUSD";
+  const interval = { "15m": "15", "1h": "60", "4h": "240" }[s.tf];
+  const build = () => {
+    host.innerHTML = '<div id="tvchart-inner" style="height:420px"></div>';
+    new TradingView.widget({
+      container_id: "tvchart-inner", symbol, interval, theme: "dark", style: "1",
+      locale: "en", timezone: "Etc/UTC", autosize: true, hide_side_toolbar: true, save_image: false,
+    });
+  };
+  if (window.TradingView) { build(); return; }
+  host.textContent = "Loading TradingView…";
+  const sc = document.createElement("script");
+  sc.src = "https://s3.tradingview.com/tv.js";
+  sc.onload = build;
+  sc.onerror = () => { host.textContent = "TradingView embed failed to load (offline or blocked). The analyzer itself is unaffected."; };
+  document.head.appendChild(sc);
+});
+
+/* sample data — deterministic synthetic walk, clearly labeled */
+function sampleCandles() {
+  let seed = 42;
+  const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
+  const out = [];
+  let price = 1.0850;
+  const start = Date.UTC(2026, 6, 10, 0, 0); // fixed so results are reproducible
+  for (let i = 0; i < 400; i++) {
+    const drift = i < 250 ? 0.00003 : 0.00012;           // mild then stronger uptrend
+    const wave = Math.sin(i / 24) * 0.0006;
+    const o = price;
+    const c = o + drift + wave * 0.15 + (rnd() - 0.5) * 0.0016;
+    const h = Math.max(o, c) + rnd() * 0.0009;
+    const l = Math.min(o, c) - rnd() * 0.0009;
+    out.push({ t: start + i * 3600000, o, h, l, c });
+    price = c;
+  }
+  return out;
+}
+document.getElementById("btn-sample").addEventListener("click", () => {
+  setStatus("Loaded 400 SAMPLE candles (synthetic — not real market prices).", "ok");
+  runAnalysis(sampleCandles(), "SAMPLE synthetic data — not real prices");
+});
+
+/* re-analyze on settings change if data is loaded */
+["pair", "tf", "momo", "orb"].forEach(id => {
+  document.getElementById(id).addEventListener("change", () => {
+    if (currentCandles) runAnalysis(currentCandles, "settings changed — re-analyzed same data");
+  });
+});
+window.addEventListener("resize", () => { if (currentCandles && chartState) drawChart(currentCandles, chartState.res, currentSettings); });
+</script>
+</body>
+</html>
