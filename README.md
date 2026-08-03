@@ -61,10 +61,37 @@ A BUY/SELL is issued **only** when all three legs agree, gated by trend strength
 2. **Zone** — median S/R line (midpoint of 100-bar high/low range): below = discount (buy side), above = premium (sell side)
 3. **Momentum** — RSI(14) turning up from below 50 (buy) / down from above 50 (sell), or MACD line vs signal + histogram direction
 - **Gate** — ADX(14) must be > 20, otherwise WAIT (sideways market)
+- **Higher-timeframe filter** — the loaded candles are aggregated one timeframe up
+  (15M→1H, 1H→4H, 4H→1D) and the signal is checked against that trend (price vs
+  EMA200 on the higher TF, judged on the last *completed* higher-TF bar). Default
+  mode blocks counter-higher-TF signals; "warn" passes them with a caution; needs
+  enough data to build 220 higher-TF bars, otherwise it is skipped and says so.
 - **ORB (optional)** — when enabled, price must also have broken the session opening range (London/NY/Tokyo) in the signal direction
 
-Anything less than full agreement → **WAIT / no clear setup**. Incomplete data
-(< 220 candles, large gaps, malformed rows) also defaults to WAIT.
+Anything less than full agreement → **WAIT / no clear setup**, and every condition
+line shows its numbers (e.g. "ADX 17.2 — 2.8 below the 20 threshold") so a WAIT
+always says exactly what failed and by how much. Incomplete data (< 220 candles,
+unexpected gaps, malformed rows) also defaults to WAIT.
+
+## Backtest panel
+
+Every analysis replays the same rules over the loaded history: enter at a signal
+bar's close, exit at SL (−1.5×ATR = −1R) or TP1 (+1.5×ATR = +1R), one position at
+a time. The panel reports signals fired, win rate at TP1, and average R; entries
+are marked on the chart (filled = TP1 hit, hollow = SL hit, grey = unresolved).
+Bars that span both SL and TP1 are counted as losses, since the true order is
+unknowable from OHLC. Spread/slippage are not modelled; ORB and news layers are
+not simulated. A backtest over one data sample proves nothing about future results.
+
+## Warnings (advisory, never blocking)
+
+- **Session liquidity** — flags signal bars in the daily dead zone (21:00–23:00 UTC)
+  or outside the pair's main sessions (e.g. EUR/USD during Asian hours).
+- **News** — on live pulls, `/api/calendar` proxies Forex Factory's free weekly
+  calendar; a high-impact event for either currency within 60 minutes triggers a
+  warning, and the next one within 24h is listed. Historical data skips this.
+- **Data quality** — stale last candle (> 2× timeframe, weekend-aware), candles
+  with weekend timestamps, and unexpected gaps are all flagged.
 
 ATR(14)-based reference levels are shown with signals: SL = 1.5×ATR, TP1 = 1.5×ATR,
 TP2 = 2.5×ATR from the last close. They are reference points only — trades, if any,

@@ -98,6 +98,10 @@
   ul.conds li.na::before { content: "– "; color: var(--muted); }
   ul.conds li.up::before { content: "▲ "; color: var(--up); }
   ul.conds li.down::before { content: "▼ "; color: var(--down); }
+  ul.warns { list-style: none; margin: 10px 0 0; }
+  ul.warns li { padding: 3px 0; color: var(--ink-2); font-size: 13px; }
+  ul.warns li::before { content: "⚠ "; color: var(--warn); }
+  .bt-note { color: var(--muted); font-size: 12px; margin-top: 10px; }
   .levels { display: flex; gap: 20px; flex-wrap: wrap; margin-top: 12px; }
   .lv { min-width: 120px; }
   .lv .k { color: var(--muted); font-size: 12px; }
@@ -148,6 +152,13 @@
         <option value="london">London open (08:00 UTC)</option>
         <option value="newyork">New York open (13:30 UTC)</option>
         <option value="tokyo">Tokyo open (00:00 UTC)</option>
+      </select>
+    </div>
+    <div class="field"><label for="htf">Higher-timeframe filter</label>
+      <select id="htf">
+        <option value="require" selected>Require alignment</option>
+        <option value="warn">Warn on conflict</option>
+        <option value="off">Off</option>
       </select>
     </div>
   </div>
@@ -240,12 +251,19 @@
     </div>
   </div>
   <ul id="conds" class="conds"></ul>
+  <ul id="warns" class="warns"></ul>
   <div id="levels" class="levels"></div>
   <div class="small-note">
-    Signals require trend, zone and momentum to all agree (plus ADX &gt; 20). Anything less is WAIT by design — no weak signals.
+    Signals require trend, zone and momentum to all agree (plus ADX &gt; 20, and higher-timeframe alignment when that filter is on). Anything less is WAIT by design — no weak signals.
     Levels are ATR-based reference points only; you place (or skip) trades manually.<br>
     <strong>This is not financial advice; analysis only; test on demo before any live use.</strong>
   </div>
+</div>
+
+<div id="btcard" class="card" style="display:none">
+  <div style="font-weight:600; margin-bottom:8px">Backtest over this data</div>
+  <div id="btstats" class="levels" style="margin-top:0"></div>
+  <div id="btnote" class="bt-note"></div>
 </div>
 
 <div id="chartcard" class="card" style="display:none; padding:10px">
@@ -496,7 +514,162 @@ function isWeekendClose(t0, t1) {
 
 /* ---------------- analysis (stateless: candles + settings in, verdict out) ---------------- */
 
-function analyze(candles, settings) {
+const TF_MS = { "15m": 900000, "1h": 3600000, "4h": 14400000 };
+const HTF_BUCKET = { "15m": 3600000, "1h": 14400000, "4h": 86400000 };
+const HTF_LABEL = { "15m": "1H", "1h": "4H", "4h": "1D" };
+
+function aggregateCandles(candles, bucketMs) {
+  const buckets = new Map();
+  for (const c of candles) {
+    const key = Math.floor(c.t / bucketMs) * bucketMs;
+    const b = buckets.get(key);
+    if (!b) buckets.set(key, { t: key, o: c.o, h: c.h, l: c.l, c: c.c });
+    else { b.h = Math.max(b.h, c.h); b.l = Math.min(b.l, c.l); b.c = c.c; }
+  }
+  return [...buckets.values()].sort((a, b) => a.t - b.t);
+}
+
+/* Higher-timeframe trend at time t, judged on the last COMPLETED higher-TF bar
+   (using the bar still in progress would peek at its future close). */
+function htfDirAt(htf, t) {
+  if (!htf || !htf.ok) return null;
+  let lo = 0, hi = htf.candles.length - 1, j = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (htf.candles[mid].t + htf.bucketMs <= t) { j = mid; lo = mid + 1; } else hi = mid - 1;
+  }
+  if (j < 0 || htf.ema200[j] == null) return null;
+  const c = htf.candles[j].c, e = htf.ema200[j];
+  return c > e ? 1 : c < e ? -1 : 0;
+}
+
+/* Evaluate the signal rules at bar i. Used identically for the live verdict and
+   for every bar of the backtest, so the stats always reflect the same rules. */
+function signalAt(ind, htf, candles, i, settings) {
+  if (i < 1) return null;
+  const c = candles[i].c;
+  const e = ind.ema200[i], m = ind.median[i], a = ind.atr14[i], x = ind.adx14.adx[i];
+  if ([e, m, a, x].some(v => v == null)) return null;
+
+  const trendDir = c > e ? 1 : c < e ? -1 : 0;
+  const zoneDir = c < m ? 1 : c > m ? -1 : 0;
+
+  let momoDir = 0, momo = {};
+  if (settings.momo === "rsi") {
+    const r = ind.rsi14, rv = r[i], rp = r[i - 1];
+    if (rv == null || rp == null) return null;
+    const recent = r.slice(Math.max(0, i - 4), i + 1).filter(v => v != null);
+    const rising = rv > rp, falling = rv < rp;
+    if (rising && recent.some(v => v < 50) && rv <= 70) momoDir = 1;
+    else if (falling && recent.some(v => v > 50) && rv >= 30) momoDir = -1;
+    momo = { kind: "rsi", rv, rp, rising, falling };
+  } else {
+    const { line, signal, hist } = ind.macd;
+    const lv = line[i], sv = signal[i], hv = hist[i], hp = hist[i - 1];
+    if (lv == null || sv == null || hv == null || hp == null) return null;
+    if (lv > sv && hv > hp) momoDir = 1;
+    else if (lv < sv && hv < hp) momoDir = -1;
+    momo = { kind: "macd", lv, sv, hv, hp };
+  }
+
+  const adxOK = x > 20;
+  const dirs = [trendDir, zoneDir, momoDir];
+  const raw = dirs.every(d => d === 1) ? 1 : dirs.every(d => d === -1) ? -1 : 0;
+  const htfDir = htfDirAt(htf, candles[i].t);
+  let dir = 0;
+  if (adxOK && raw !== 0) {
+    dir = (settings.htf === "require" && htfDir != null && htfDir !== raw) ? 0 : raw;
+  }
+  return { dir, raw, trendDir, zoneDir, momoDir, momo, adxOK, e, m, a, x, htfDir, c };
+}
+
+/* Walk the loaded history with the same rules: enter on a signal bar's close,
+   exit at SL (−1R) or TP1 (+1R), one position at a time. If a single bar spans
+   both levels the outcome is unknowable from OHLC, so it is counted as a loss. */
+function backtest(ind, htf, candles, settings) {
+  const trades = [];
+  let open = null, signals = 0;
+  for (let i = 1; i < candles.length - 1; i++) {
+    if (open) {
+      const b = candles[i], d = open.dir;
+      const hitSL = d === 1 ? b.l <= open.sl : b.h >= open.sl;
+      const hitTP = d === 1 ? b.h >= open.tp : b.l <= open.tp;
+      if (hitSL) { open.result = -1; if (hitTP) open.ambiguous = true; }
+      else if (hitTP) open.result = 1;
+      if (open.result != null) { trades.push(open); open = null; }
+      if (open) continue;                       // still in a trade: no new entries
+    }
+    const s = signalAt(ind, htf, candles, i, settings);
+    if (s && s.dir !== 0) {
+      signals++;
+      const entry = candles[i].c;
+      open = { i, dir: s.dir, entry, sl: entry - s.dir * 1.5 * s.a, tp: entry + s.dir * 1.5 * s.a, result: null };
+    }
+  }
+  const wins = trades.filter(t => t.result > 0).length;
+  const losses = trades.length - wins;
+  const ambiguous = trades.filter(t => t.ambiguous).length;
+  return {
+    bars: candles.length, signals, trades, openTrade: open,
+    wins, losses, ambiguous, resolved: trades.length,
+    winRate: trades.length ? wins / trades.length : null,
+    avgR: trades.length ? (wins - losses) / trades.length : null,
+  };
+}
+
+/* data-quality + context warnings — advisory, never a substitute for the WAIT default */
+function collectWarnings(candles, settings, news) {
+  const warns = [];
+  const last = candles[candles.length - 1];
+  const now = Date.now();
+  const tfMs = TF_MS[settings.tf];
+  const d = new Date(last.t);
+  const hour = d.getUTCHours(), day = d.getUTCDay();
+
+  // staleness
+  const age = now - last.t;
+  if (age > 3 * 86400000) {
+    warns.push(`Historical data — the last candle closed ${Math.round(age / 86400000)} days ago. The verdict describes that moment, not the market now.`);
+  } else if (age > 2 * tfMs) {
+    const wknd = [0, 6].includes(new Date(now).getUTCDay());
+    warns.push(`Last candle is ${Math.round(age / 60000)} min old (over 2× the ${settings.tf.toUpperCase()} timeframe) — ${wknd ? "likely the weekend close" : "the feed may be stale or the market closed"}.`);
+  }
+
+  // weekend-stamped candles (thin, unreliable bars some feeds emit)
+  const wkndBars = candles.filter(c => { const w = new Date(c.t); return w.getUTCDay() === 6 || (w.getUTCDay() === 0 && w.getUTCHours() < 21); }).length;
+  if (wkndBars > 0) warns.push(`${wkndBars} candle${wkndBars > 1 ? "s" : ""} carry weekend timestamps — thin holiday/weekend bars can distort indicators slightly.`);
+
+  // session liquidity at the signal bar
+  if (day >= 1 && day <= 5 && (hour === 21 || hour === 22)) {
+    warns.push("Signal bar falls in the daily dead zone (21:00–23:00 UTC, after New York close and before Tokyo) — spreads widen and moves are often noise.");
+  } else if (settings.pair === "EUR/USD" && (hour >= 23 || hour < 6)) {
+    warns.push("Signal bar falls in the Asian session, outside EUR/USD's main liquidity hours (07:00–21:00 UTC) — moves are less reliable.");
+  } else if (settings.pair === "USD/JPY" && hour >= 18 && hour < 23) {
+    warns.push("Signal bar falls between New York wind-down and Tokyo open, outside USD/JPY's main liquidity hours — moves are less reliable.");
+  }
+
+  // high-impact news (live pulls only — the client passes news:null for historical data)
+  if (news && news.events) {
+    const curs = settings.pair.split("/");
+    const relevant = news.events.filter(e => curs.includes(e.currency));
+    const imminent = relevant.filter(e => e.t > now - 15 * 60000 && e.t < now + 60 * 60000);
+    for (const e of imminent) {
+      warns.push(`High-impact ${e.currency} news within 60 min: ${e.title} at ${new Date(e.t).toISOString().slice(11, 16)} UTC — technical signals are unreliable around releases.`);
+    }
+    if (!imminent.length) {
+      const next = relevant.find(e => e.t > now && e.t < now + 24 * 3600000);
+      if (next) {
+        const mins = Math.round((next.t - now) / 60000);
+        warns.push(`Next high-impact ${next.currency} event: ${next.title} at ${new Date(next.t).toISOString().slice(11, 16)} UTC (in ${Math.floor(mins / 60)}h ${mins % 60}m).`);
+      }
+    }
+  } else if (news && news.error) {
+    warns.push("News calendar unavailable right now — check an economic calendar before acting near release times.");
+  }
+  return warns;
+}
+
+function analyze(candles, settings, opts = {}) {
   const closes = candles.map(c => c.c);
   const last = candles.length - 1;
   const price = closes[last];
@@ -504,6 +677,7 @@ function analyze(candles, settings) {
   const pip = jpy ? 0.01 : 0.0001;
   const dec = jpy ? 3 : 5;
   const fmt = v => v.toFixed(dec);
+  const pips = v => Math.abs(v / pip).toFixed(0);
 
   const ind = {
     ema200: ema(closes, 200),
@@ -514,107 +688,115 @@ function analyze(candles, settings) {
     median: medianLine(candles, 100),
   };
 
-  const conds = [];
   const dataIssues = validateData(candles);
   if (dataIssues.length) {
     return { verdict: "WAIT", reason: "Data check failed — defaulting to WAIT. " + dataIssues.join("; ") + ".",
-             conds: dataIssues.map(d => ({ label: d, met: false })), levels: null, ind, price, fmt, pip, dec };
+             conds: dataIssues.map(d => ({ label: d, met: false })), warns: [], levels: null, ind, price, fmt, pip, dec };
   }
 
-  const e = ind.ema200[last], a = ind.atr14[last], x = ind.adx14.adx[last], m = ind.median[last];
-  if ([e, a, x, m].some(v => v == null)) {
+  // higher timeframe, aggregated from the loaded candles (last bucket may be partial — drop it)
+  let htf = null, htfNote = null;
+  if (settings.htf !== "off") {
+    const hc = aggregateCandles(candles, HTF_BUCKET[settings.tf]);
+    hc.pop();
+    const hEma = ema(hc.map(c => c.c), 200);
+    if (hc.length >= 220 && hEma[hc.length - 1] != null) {
+      htf = { candles: hc, ema200: hEma, ok: true, bucketMs: HTF_BUCKET[settings.tf] };
+    } else {
+      htfNote = `Higher timeframe (${HTF_LABEL[settings.tf]}): only ${hc.length} bars can be built from this data (need 220 for EMA200) — filter skipped.`;
+    }
+  }
+
+  const s = signalAt(ind, htf, candles, last, settings);
+  if (!s) {
     return { verdict: "WAIT", reason: "Indicators not fully warmed up — defaulting to WAIT.",
-             conds: [{ label: "indicator warmup incomplete", met: false }], levels: null, ind, price, fmt, pip, dec };
+             conds: [{ label: "indicator warmup incomplete", met: false }], warns: [], levels: null, ind, price, fmt, pip, dec };
   }
 
-  // 1. trend
-  const trendBull = price > e, trendBear = price < e;
-  conds.push({ label: `Trend (EMA200): price ${fmt(price)} is ${trendBull ? "above" : trendBear ? "below" : "at"} EMA200 ${fmt(e)} → ${trendBull ? "bullish" : trendBear ? "bearish" : "neutral"}`, met: true, dir: trendBull ? 1 : trendBear ? -1 : 0 });
+  const conds = [];
+  const emaGap = price - s.e, medGap = price - s.m;
+  conds.push({ label: `Trend (EMA200): price ${fmt(price)} is ${pips(emaGap)} pips ${emaGap >= 0 ? "above" : "below"} EMA200 ${fmt(s.e)} → ${s.trendDir === 1 ? "bullish" : s.trendDir === -1 ? "bearish" : "neutral"}`, dir: s.trendDir });
+  conds.push({ label: `Zone (median S/R): price is ${pips(medGap)} pips ${medGap >= 0 ? "above" : "below"} the median ${fmt(s.m)} → ${s.zoneDir === 1 ? "discount (buy side)" : s.zoneDir === -1 ? "premium (sell side)" : "at median"}`, dir: s.zoneDir });
 
-  // 2. zone
-  const discount = price < m, premium = price > m;
-  conds.push({ label: `Zone (median S/R): price is in the ${discount ? "discount" : premium ? "premium" : "median"} zone (median ${fmt(m)})`, met: true, dir: discount ? 1 : premium ? -1 : 0 });
-
-  // 3. momentum
-  let momoDir = 0, momoText = "";
-  if (settings.momo === "rsi") {
-    const r = ind.rsi14, rv = r[last], rp = r[last - 1];
-    const recent = r.slice(Math.max(0, last - 4), last + 1).filter(v => v != null);
-    const rising = rv != null && rp != null && rv > rp;
-    const falling = rv != null && rp != null && rv < rp;
-    const wasBelow50 = recent.some(v => v < 50);
-    const wasAbove50 = recent.some(v => v > 50);
-    if (rising && wasBelow50 && rv <= 70) momoDir = 1;
-    else if (falling && wasAbove50 && rv >= 30) momoDir = -1;
-    momoText = `RSI(14) ${rv.toFixed(1)} — ${rising ? "rising" : falling ? "falling" : "flat"}` +
-      (momoDir === 1 ? ", turning up from below 50 → bullish"
-       : momoDir === -1 ? ", turning down from above 50 → bearish"
-       : " → no clear momentum turn");
+  let momoText;
+  if (s.momo.kind === "rsi") {
+    const delta = s.momo.rv - s.momo.rp;
+    momoText = `RSI(14) ${s.momo.rv.toFixed(1)} (${delta >= 0 ? "+" : ""}${delta.toFixed(1)} vs previous bar) — ` +
+      (s.momoDir === 1 ? "turning up from below 50 → bullish"
+       : s.momoDir === -1 ? "turning down from above 50 → bearish"
+       : `${s.momo.rising ? "rising" : s.momo.falling ? "falling" : "flat"}, no clear momentum turn`);
   } else {
-    const { line, signal, hist } = ind.macd;
-    const lv = line[last], sv = signal[last], hv = hist[last], hp = hist[last - 1];
-    if (lv != null && sv != null && hv != null && hp != null) {
-      if (lv > sv && hv > hp) momoDir = 1;
-      else if (lv < sv && hv < hp) momoDir = -1;
-      momoText = `MACD ${lv > sv ? "above" : "below"} signal, histogram ${hv > hp ? "rising" : hv < hp ? "falling" : "flat"} → ${momoDir === 1 ? "bullish" : momoDir === -1 ? "bearish" : "mixed"}`;
-    } else momoText = "MACD not available";
+    momoText = `MACD ${(s.momo.lv - s.momo.sv) >= 0 ? "above" : "below"} signal by ${fmt(Math.abs(s.momo.lv - s.momo.sv))}, histogram ${s.momo.hv > s.momo.hp ? "rising" : s.momo.hv < s.momo.hp ? "falling" : "flat"} → ${s.momoDir === 1 ? "bullish" : s.momoDir === -1 ? "bearish" : "mixed"}`;
   }
-  conds.push({ label: `Momentum: ${momoText}`, met: true, dir: momoDir });
+  conds.push({ label: `Momentum: ${momoText}`, dir: s.momoDir });
 
-  // ADX gate
-  const adxOK = x > 20;
-  conds.push({ label: `Trend strength: ADX(14) ${x.toFixed(1)} ${adxOK ? "> 20 — trending market" : "≤ 20 — sideways/chop, signals suppressed"}`, met: adxOK });
+  conds.push({ label: `Trend strength: ADX(14) ${s.x.toFixed(1)} — ${s.adxOK ? `${(s.x - 20).toFixed(1)} above` : `${(20 - s.x).toFixed(1)} below`} the 20 threshold${s.adxOK ? " (trending market)" : " — sideways, signals suppressed"}`, met: s.adxOK });
+
+  const htfConflict = s.htfDir != null && s.raw !== 0 && s.htfDir !== s.raw;
+  if (settings.htf !== "off") {
+    if (htfNote) conds.push({ label: htfNote, dir: 0 });
+    else if (s.htfDir == null) conds.push({ label: `Higher timeframe (${HTF_LABEL[settings.tf]}): not warmed up at this bar — filter skipped`, dir: 0 });
+    else conds.push({ label: `Higher timeframe (${HTF_LABEL[settings.tf]}): price ${s.htfDir === 1 ? "above" : s.htfDir === -1 ? "below" : "at"} the ${HTF_LABEL[settings.tf]} EMA200 → ${s.htfDir === 1 ? "bullish" : s.htfDir === -1 ? "bearish" : "neutral"}${s.raw !== 0 ? (htfConflict ? ` — conflicts with the ${settings.tf.toUpperCase()} setup` : ` — agrees with the ${settings.tf.toUpperCase()} setup`) : ""}`, dir: s.htfDir });
+  }
 
   // ORB (optional)
   let orbDir = null, orbInfo = null;
   if (settings.orb !== "off") {
     orbInfo = openingRange(candles, settings.orb, settings.tf);
     if (orbInfo) {
-      if (price > orbInfo.high) orbDir = 1;
-      else if (price < orbInfo.low) orbDir = -1;
-      else orbDir = 0;
+      orbDir = price > orbInfo.high ? 1 : price < orbInfo.low ? -1 : 0;
       conds.push({ label: `ORB (${orbInfo.name}): opening range ${fmt(orbInfo.low)}–${fmt(orbInfo.high)}; price ${orbDir === 1 ? "broke above → bullish" : orbDir === -1 ? "broke below → bearish" : "still inside range → no breakout"}`, met: orbDir !== 0 });
     } else {
       conds.push({ label: "ORB: no candles found for the selected session in this data — treated as unconfirmed", met: false });
       orbDir = 0;
     }
   }
+  const orbBlocks = settings.orb !== "off" && s.raw !== 0 && orbDir !== s.raw;
 
-  // combine: trend + zone + momentum must ALL agree; ADX gate; ORB if enabled
-  const dirs = [trendBull ? 1 : trendBear ? -1 : 0, discount ? 1 : premium ? -1 : 0, momoDir];
-  const allBull = dirs.every(d => d === 1);
-  const allBear = dirs.every(d => d === -1);
-  const agree = allBull || allBear;
-  const orbBlocks = settings.orb !== "off" && ((allBull && orbDir !== 1) || (allBear && orbDir !== -1));
+  const warns = collectWarnings(candles, settings, opts.news || null);
 
+  const legWord = d => d === 1 ? "bullish" : d === -1 ? "bearish" : "neutral";
   let verdict = "WAIT", reason;
-  if (!adxOK) {
-    reason = `ADX ${x.toFixed(1)} is at or below 20 — the market looks sideways, so no signal is issued even though other conditions may line up.`;
-  } else if (agree && !orbBlocks) {
-    verdict = allBull ? "BUY" : "SELL";
-    reason = allBull
-      ? "All three legs agree: price is above EMA200 (uptrend), in the discount zone below the median line, and momentum is turning up. ADX confirms a trending market."
-      : "All three legs agree: price is below EMA200 (downtrend), in the premium zone above the median line, and momentum is turning down. ADX confirms a trending market.";
-    if (settings.orb !== "off") reason += " ORB breakout also confirms.";
-  } else if (agree && orbBlocks) {
+  if (!s.adxOK) {
+    reason = `ADX(14) is ${s.x.toFixed(1)}, ${(20 - s.x).toFixed(1)} below the 20 threshold — the market looks sideways, so no signal is issued even though other conditions may line up.`;
+  } else if (s.raw !== 0 && htfConflict && settings.htf === "require") {
+    reason = `The ${settings.tf.toUpperCase()} setup is ${legWord(s.raw)} on all three legs, but the ${HTF_LABEL[settings.tf]} trend is ${legWord(s.htfDir)} (price ${s.htfDir === 1 ? "above" : "below"} the ${HTF_LABEL[settings.tf]} EMA200). A signal fighting the higher timeframe is not passed — WAIT.`;
+  } else if (s.raw !== 0 && orbBlocks) {
     reason = "Trend, zone and momentum agree, but the ORB layer is enabled and price has not broken the opening range in that direction — WAIT.";
+  } else if (s.raw !== 0) {
+    verdict = s.raw === 1 ? "BUY" : "SELL";
+    reason = (s.raw === 1
+      ? `All three legs agree: price is ${pips(emaGap)} pips above EMA200 (uptrend), ${pips(medGap)} pips below the median (discount zone), and momentum is turning up. ADX ${s.x.toFixed(1)} confirms a trending market.`
+      : `All three legs agree: price is ${pips(emaGap)} pips below EMA200 (downtrend), ${pips(medGap)} pips above the median (premium zone), and momentum is turning down. ADX ${s.x.toFixed(1)} confirms a trending market.`);
+    if (s.htfDir != null && !htfConflict) reason += ` The ${HTF_LABEL[settings.tf]} trend agrees.`;
+    if (htfConflict && settings.htf === "warn") warns.unshift(`This ${verdict} fights the ${HTF_LABEL[settings.tf]} trend (price ${s.htfDir === 1 ? "above" : "below"} the ${HTF_LABEL[settings.tf]} EMA200). Counter-higher-timeframe signals fail more often.`);
+    if (settings.orb !== "off") reason += " ORB breakout also confirms.";
   } else {
-    const agreeing = Math.max(dirs.filter(d => d === 1).length, dirs.filter(d => d === -1).length);
-    reason = `Only ${agreeing} of 3 conditions point the same way — no clear setup. This tool does not issue weak signals; it waits for trend, zone and momentum to align.`;
+    const parts = [
+      `trend ${legWord(s.trendDir)} (${pips(emaGap)} pips ${emaGap >= 0 ? "above" : "below"} EMA200)`,
+      `zone ${s.zoneDir === 1 ? "discount" : s.zoneDir === -1 ? "premium" : "neutral"} (${pips(medGap)} pips ${medGap >= 0 ? "above" : "below"} median)`,
+      s.momo.kind === "rsi"
+        ? `momentum ${legWord(s.momoDir)} (RSI ${s.momo.rv.toFixed(1)})`
+        : `momentum ${legWord(s.momoDir)} (MACD ${(s.momo.lv - s.momo.sv) >= 0 ? "above" : "below"} signal)`,
+    ];
+    const agreeing = Math.max([s.trendDir, s.zoneDir, s.momoDir].filter(d => d === 1).length,
+                             [s.trendDir, s.zoneDir, s.momoDir].filter(d => d === -1).length);
+    reason = `Only ${agreeing} of 3 legs point the same way — no clear setup. ${parts.join("; ")}. This tool does not issue weak signals.`;
   }
 
-  // ATR-based reference levels (shown for any verdict direction; null for WAIT)
   let levels = null;
   if (verdict === "BUY" || verdict === "SELL") {
     const dir = verdict === "BUY" ? 1 : -1;
-    const sl = price - dir * 1.5 * a;
-    const tp1 = price + dir * 1.5 * a;
-    const tp2 = price + dir * 2.5 * a;
-    levels = { entry: price, sl, tp1, tp2, atr: a,
+    const sl = price - dir * 1.5 * s.a;
+    const tp1 = price + dir * 1.5 * s.a;
+    const tp2 = price + dir * 2.5 * s.a;
+    levels = { entry: price, sl, tp1, tp2, atr: s.a,
       slPips: Math.abs(price - sl) / pip, tp1Pips: Math.abs(tp1 - price) / pip, tp2Pips: Math.abs(tp2 - price) / pip };
   }
 
-  return { verdict, reason, conds, levels, ind, price, fmt, pip, dec, orbInfo };
+  const bt = backtest(ind, htf, candles, settings);
+
+  return { verdict, reason, conds, warns, levels, ind, price, fmt, pip, dec, orbInfo, backtest: bt, htf };
 }
 
 const SESSIONS = { london: { name: "London 08:00 UTC", h: 8, m: 0 }, newyork: { name: "New York 13:30 UTC", h: 13, m: 30 }, tokyo: { name: "Tokyo 00:00 UTC", h: 0, m: 0 } };
@@ -734,6 +916,24 @@ function drawChart(candles, res, settings) {
     mark(lv.sl, "SL", css("--down"));
     mark(lv.tp1, "TP1", css("--up"));
     mark(lv.tp2, "TP2", css("--up"));
+  }
+
+  // backtest entry markers: filled = TP1 hit, hollow = SL hit, grey = unresolved
+  if (res.backtest) {
+    const all = [...res.backtest.trades, ...(res.backtest.openTrade ? [res.backtest.openTrade] : [])];
+    for (const tr of all) {
+      if (tr.i < off) continue;
+      const x = xAt(tr.i - off), c = candles[tr.i];
+      const up = tr.dir === 1;
+      const y = up ? py(c.l) + 12 : py(c.h) - 12;
+      const color = tr.result == null ? css("--muted") : up ? css("--up") : css("--down");
+      ctx.beginPath();
+      if (up) { ctx.moveTo(x, y - 5); ctx.lineTo(x - 4.5, y + 4); ctx.lineTo(x + 4.5, y + 4); }
+      else { ctx.moveTo(x, y + 5); ctx.lineTo(x - 4.5, y - 4); ctx.lineTo(x + 4.5, y - 4); }
+      ctx.closePath();
+      if (tr.result === -1) { ctx.strokeStyle = color; ctx.lineWidth = 1.5; ctx.stroke(); }
+      else { ctx.fillStyle = color; ctx.fill(); }
+    }
   }
 
   // ORB range
@@ -865,7 +1065,7 @@ function drawChart(candles, res, settings) {
 
 /* ---------------- UI wiring ---------------- */
 
-let currentCandles = null, currentSettings = null;
+let currentCandles = null, currentSettings = null, currentOpts = {};
 
 function getSettings() {
   return {
@@ -873,6 +1073,7 @@ function getSettings() {
     tf: document.getElementById("tf").value,
     momo: document.getElementById("momo").value,
     orb: document.getElementById("orb").value,
+    htf: document.getElementById("htf").value,
   };
 }
 
@@ -881,10 +1082,10 @@ function setStatus(msg, cls) {
   el.textContent = msg; el.className = "status " + (cls || "");
 }
 
-function runAnalysis(candles, sourceNote) {
+function runAnalysis(candles, sourceNote, opts = {}) {
   const settings = getSettings();
-  currentCandles = candles; currentSettings = settings;
-  const res = analyze(candles, settings);
+  currentCandles = candles; currentSettings = settings; currentOpts = opts;
+  const res = analyze(candles, settings, opts);
 
   const badge = document.getElementById("vbadge");
   badge.textContent = res.verdict; badge.className = "verdict-badge " + res.verdict;
@@ -905,6 +1106,14 @@ function runAnalysis(candles, sourceNote) {
     ul.appendChild(li);
   }
 
+  const wl = document.getElementById("warns");
+  wl.innerHTML = "";
+  for (const w of (res.warns || [])) {
+    const li = document.createElement("li");
+    li.textContent = w;
+    wl.appendChild(li);
+  }
+
   const lv = document.getElementById("levels");
   lv.innerHTML = "";
   if (res.levels) {
@@ -922,6 +1131,37 @@ function runAnalysis(candles, sourceNote) {
       d.children[0].textContent = k; d.children[1].textContent = v; d.children[2].textContent = p;
       lv.appendChild(d);
     }
+  }
+
+  // backtest panel
+  const bt = res.backtest;
+  const btcard = document.getElementById("btcard");
+  if (bt) {
+    const stats = document.getElementById("btstats");
+    stats.innerHTML = "";
+    const tile = (k, v, p) => {
+      const d = document.createElement("div"); d.className = "lv";
+      d.innerHTML = `<div class="k"></div><div class="v"></div><div class="p"></div>`;
+      d.children[0].textContent = k; d.children[1].textContent = v; d.children[2].textContent = p || "";
+      stats.appendChild(d);
+    };
+    tile("Candles scanned", String(bt.bars), settings.tf.toUpperCase());
+    tile("Signals fired", String(bt.signals), bt.openTrade ? "1 still open" : "");
+    if (bt.resolved) {
+      tile("Resolved at SL/TP1", String(bt.resolved), `${bt.wins} won · ${bt.losses} lost`);
+      tile("Win rate (TP1)", (bt.winRate * 100).toFixed(0) + "%", "of resolved trades");
+      tile("Average R", (bt.avgR >= 0 ? "+" : "") + bt.avgR.toFixed(2), "SL −1R · TP1 +1R");
+    }
+    const notes = [];
+    notes.push(bt.signals === 0
+      ? "No signals fired over this data with the current rules — that is the strict filter working, not an error."
+      : "Entries at signal-bar close, exit at SL (−1R) or TP1 (+1R), one position at a time; ▲/▼ on the chart mark the entries (filled = TP1 hit, hollow = SL hit, grey = unresolved).");
+    if (bt.ambiguous) notes.push(`${bt.ambiguous} trade${bt.ambiguous > 1 ? "s" : ""} where one bar spanned both SL and TP1 were counted as losses (the true order is unknowable from OHLC).`);
+    notes.push("Backtest uses the current settings (momentum choice, higher-TF filter); the ORB and news layers are not simulated. Spread and slippage are not modelled. This sample of data proves nothing about future results.");
+    document.getElementById("btnote").textContent = notes.join(" ");
+    btcard.style.display = "block";
+  } else {
+    btcard.style.display = "none";
   }
 
   document.getElementById("result").style.display = "block";
@@ -947,14 +1187,21 @@ document.getElementById("btn-live").addEventListener("click", async () => {
   btn.disabled = true;
   setStatus(`Fetching live ${s.pair} ${s.tf.toUpperCase()} candles…`);
   try {
-    const resp = await fetch(`/api/candles?pair=${encodeURIComponent(s.pair)}&tf=${encodeURIComponent(s.tf)}`);
+    const [resp, calResp] = await Promise.all([
+      fetch(`/api/candles?pair=${encodeURIComponent(s.pair)}&tf=${encodeURIComponent(s.tf)}`),
+      fetch("/api/calendar").catch(() => null),
+    ]);
     if (!(resp.headers.get("content-type") || "").includes("application/json")) {
       throw new Error("the live data endpoint isn't available here");
     }
     const json = await resp.json();
     if (!resp.ok) throw new Error(json.error || `request failed (${resp.status})`);
+    let news = { error: true };
+    try {
+      if (calResp && calResp.ok) news = await calResp.json();
+    } catch { /* calendar is advisory; analysis proceeds without it */ }
     setStatus(`Loaded ${json.count} closed candles from ${json.source}. Latest close ${json.lastClose} at ${json.asOf.replace("T", " ").slice(0, 16)} UTC.`, "ok");
-    runAnalysis(json.candles, `live data · ${json.source}`);
+    runAnalysis(json.candles, `live data · ${json.source}`, { news });
   } catch (err) {
     const offline = location.protocol === "file:" || /localhost|127\.0\.0\.1/.test(location.host);
     setStatus(`Live fetch failed: ${err.message}.` +
@@ -1068,9 +1315,9 @@ document.getElementById("btn-sample").addEventListener("click", () => {
 });
 
 /* re-analyze on settings change if data is loaded */
-["pair", "tf", "momo", "orb"].forEach(id => {
+["pair", "tf", "momo", "orb", "htf"].forEach(id => {
   document.getElementById(id).addEventListener("change", () => {
-    if (currentCandles) runAnalysis(currentCandles, "settings changed — re-analyzed same data");
+    if (currentCandles) runAnalysis(currentCandles, "settings changed — re-analyzed same data", currentOpts);
     if (tvShown && (id === "pair" || id === "tf")) buildTvChart();
   });
 });
